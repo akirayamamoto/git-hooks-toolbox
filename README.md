@@ -1,69 +1,84 @@
 # git-hooks-toolbox
 
-Seamless, non-intrusive git hooks for worktree-heavy workflows.
+Cross-platform git hooks for developer workflows. Currently ships one hook: `post-checkout` copies local files (`.env`, `appsettings.Local.json`, …) from your source worktree into a newly created worktree on `git worktree add`.
 
-Works out of the box — no changes to your existing `git worktree` commands. AI tools like Claude Code and Codex use normal git operations and benefit automatically. Supports macOS and Windows.
+Supports **macOS and Windows**.
 
-## Prerequisites
+## Requirements
 
-- [Python 3.12+](https://www.python.org/downloads/)
-- [uv](https://docs.astral.sh/uv/getting-started/installation/)
+- Git 2.9.0 or newer (`core.hooksPath` support)
+- .NET 10 SDK
+- POSIX `sh` (Git for Windows ships this; macOS has it natively)
 
-## Setup
+## Install
 
 ```bash
 git clone https://github.com/OctopusDeploy/git-hooks-toolbox ~/.git-hooks-toolbox
+cd ~/.git-hooks-toolbox
+./setup.sh                    # macOS
+# or
+.\setup.ps1                   # Windows PowerShell
+
 git config --global core.hooksPath ~/.git-hooks-toolbox
 ```
 
-## Updating
+Update later with `git pull && ./setup.sh`.
+
+## Configure which files are copied
+
+Repo-level: commit a `.worktreeinclude` (gitignore syntax) at the root of any repo. Untracked files matching it get copied to the new worktree.
+
+```
+# .worktreeinclude
+.env
+.env.*
+appsettings.Local.json
+*.tfvars
+```
+
+User-wide fallback: `~/.worktreeinclude` (same syntax). Used when the repo doesn't ship its own. See [`example.worktreeinclude`](./example.worktreeinclude).
+
+Patterns with `..` or leading `/` are rejected for safety.
+
+## Source-worktree detection
+
+When the hook fires on `git worktree add`, it has to find the worktree you were *in* when running the command (the source). Detection order:
+
+1. **`GIT_WORKTREE_SOURCE`** environment variable, if it points to a worktree of the same repo.
+2. **Heuristic**: the sibling worktree with the most recently touched `.git/index` (i.e., the worktree you most recently ran any git command in).
+3. **Main worktree** as last resort.
+
+Setting `GIT_WORKTREE_SOURCE` explicitly is the only deterministic path. AI agents (Claude Code, Codex) should do this by convention:
+
+```
+When creating git worktrees, prefix the command with GIT_WORKTREE_SOURCE="$PWD":
+
+  GIT_WORKTREE_SOURCE="$PWD" git worktree add ../<branch> -b <branch> main
+```
+
+### Optional shell wrapper for deterministic auto-detection
 
 ```bash
-git -C ~/.git-hooks-toolbox pull
+./setup.sh --install-wrapper             # macOS + Git Bash
+.\setup.ps1 -InstallWrapper              # Windows PowerShell
 ```
 
-## Configuration
+The wrapper interposes ahead of `git` on PATH and sets `GIT_WORKTREE_SOURCE=$PWD` before every `git worktree add`. Users who install it get deterministic auto-detection from the shell they installed it in. Users who skip it rely on the heuristic.
 
-Hooks use a `.worktreeinclude` file (gitignore syntax) to determine which local files to copy when creating a new worktree.
+`cmd.exe` is not supported by the wrapper — those users fall back to the heuristic.
 
-**Priority order:**
+## Troubleshooting
 
-1. `.worktreeinclude` in the repo root (checked in or local)
-2. `~/.worktreeinclude` (user-wide fallback)
+**Hook doesn't fire** — verify `git config --global core.hooksPath` points at the toolbox directory; verify `post-checkout` exists in that directory and is executable.
 
-See [`example.worktreeinclude`](./example.worktreeinclude) for common patterns (`.env`, `appsettings.Local.json`, Terraform vars, etc.).
+**Wrong source detected on a CI runner or busy IDE workstation** — background `git status` from an IDE process or CI activity can confuse the heuristic. Set `GIT_WORKTREE_SOURCE` or install the wrapper.
 
-**Override source worktree** (optional):
-
-If automatic source detection doesn't pick the right worktree, set `GIT_WORKTREE_SOURCE` to the path of the worktree to copy from:
-
-```bash
-GIT_WORKTREE_SOURCE=/path/to/source git worktree add ../my-branch
-```
-
-**AI tools (Claude Code, Codex, etc.):**
-
-AI agents invoke git from subprocesses, which breaks the process ancestry detection. Add the following to your `CLAUDE.md` or `AGENTS.md` so the agent always passes the correct source worktree:
-
-```
-When creating git worktrees, always prefix the command with GIT_WORKTREE_SOURCE="$PWD":
-
-GIT_WORKTREE_SOURCE="$PWD" git worktree add ../<branch> -b <branch> main
-```
-
-## Hooks
-
-### `post-checkout`
-
-Automatically copies local files from the source worktree to a newly created worktree.
-
-- Triggers on `git worktree add`
-- Detects the source worktree automatically (by process ancestry, then by most recently modified matching file, then falls back to main worktree)
-- Never overwrites existing files in the destination
-- Skips gracefully when no pattern file is found
+**GitHub Desktop or other tools using a stripped-down git** — they may not invoke hooks at all. Use a regular Git for Windows install for hook support. This affects every hook-based tool, not just this one.
 
 ## Development
 
 ```bash
-uv run --extra test pytest tests -q
+dotnet test src/GitHooksToolbox.Tests
 ```
+
+`docs/superpowers/specs/` contains the design spec; `docs/superpowers/plans/` contains the implementation plan. Both are gitignored locally.
